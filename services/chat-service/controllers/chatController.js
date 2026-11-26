@@ -97,7 +97,7 @@ exports.getRooms = async (req, res) => {
 // @access  Private (Can be User or Admin)
 exports.createRoom = async (req, res) => {
   try {
-    const { name, description, isPrivate } = req.body;
+    const { name, description, isPrivate, initialMembers } = req.body;
     const userId = req.user.id;
 
     if (!name) {
@@ -115,12 +115,77 @@ exports.createRoom = async (req, res) => {
       description: description || ''
     };
 
+    const targetMembers = [];
+
     if (isPrivate) {
       roomData.adminId = userId;
       roomData.authorizedUsers = [userId];
+
+      // If initial members were provided (e.g. comma-separated string or array)
+      if (initialMembers) {
+        try {
+          const AUTH_SERVICE_URL = process.env.AUTH_SERVICE_URL || 'http://auth-service:5001';
+          const authRes = await fetch(`${AUTH_SERVICE_URL}/api/auth/users`);
+          if (authRes.ok) {
+            const allUsers = await authRes.json();
+            const memberNames = Array.isArray(initialMembers)
+              ? initialMembers
+              : initialMembers.split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
+
+            for (const mName of memberNames) {
+              const matched = allUsers.find(u => u.username.toLowerCase() === mName);
+              if (matched && !roomData.authorizedUsers.includes(matched._id.toString())) {
+                const mId = matched._id.toString();
+                roomData.authorizedUsers.push(mId);
+                targetMembers.push({ id: mId, username: matched.username });
+              }
+            }
+          }
+        } catch (authErr) {
+          console.error('Error resolving initial members from Auth Service:', authErr);
+        }
+      }
     }
 
     const newRoom = await Room.create(roomData);
+
+    // Real-time socket broadcast
+    const io = req.app.get('io');
+    if (io) {
+      if (!isPrivate) {
+        // Public channel: emit to everyone connected
+        io.emit('roomCreated', newRoom);
+      } else {
+        // Private channel: emit to creator and any initially added members
+        io.to(`user:${userId}`).emit('roomCreated', newRoom);
+        for (const m of targetMembers) {
+          io.to(`user:${m.id}`).emit('roomAdded', newRoom);
+          io.to(m.id).emit('roomAdded', newRoom);
+          io.to(`user:${m.username.toLowerCase()}`).emit('roomAdded', newRoom);
+        }
+      }
+    }
+
+    // Publish notification to Redis if initial members were invited
+    const redisPub = req.app.get('redisPub');
+    if (redisPub && targetMembers.length > 0) {
+      for (const m of targetMembers) {
+        try {
+          const notif = {
+            senderId: userId,
+            senderUsername: req.user.username || 'Admin',
+            roomId: newRoom._id,
+            roomName: newRoom.name,
+            authorizedUsers: [m.id],
+            customMessage: `You have been added to #${newRoom.name} by ${req.user.username || 'Admin'}`,
+            message: `Added to channel #${newRoom.name}`,
+            timestamp: new Date().toISOString()
+          };
+          await redisPub.publish('chat:notifications', JSON.stringify(notif));
+        } catch (e) {}
+      }
+    }
+
     res.status(201).json(newRoom);
   } catch (error) {
     console.error('Error creating room:', error);
@@ -174,7 +239,42 @@ exports.authorizeUser = async (req, res) => {
     room.authorizedUsers.push(targetUserId);
     await room.save();
 
-    res.json({ message: `Successfully authorized user ${targetUser.username} for this channel` });
+    // REAL-TIME NOTIFICATIONS VIA SOCKET.IO:
+    const io = req.app.get('io');
+    if (io) {
+      // 1. Notify the added user directly so their channel list updates instantly without refresh!
+      io.to(`user:${targetUserId}`).emit('roomAdded', room);
+      io.to(targetUserId).emit('roomAdded', room);
+      io.to(`user:${targetUser.username.toLowerCase()}`).emit('roomAdded', room);
+
+      // 2. Notify anyone currently active in this room of the new member
+      io.to(roomId).emit('roomMembersUpdated', {
+        roomId: room._id,
+        member: { id: targetUserId, username: targetUser.username }
+      });
+    }
+
+    // 3. Publish notification event to Redis for Notification Service
+    const redisPub = req.app.get('redisPub');
+    if (redisPub) {
+      try {
+        const notificationEvent = {
+          senderId: requesterId,
+          senderUsername: req.user.username || 'Admin',
+          roomId: room._id,
+          roomName: room.name,
+          authorizedUsers: [targetUserId],
+          customMessage: `You have been added to #${room.name} by ${req.user.username || 'Admin'}`,
+          message: `Added to channel #${room.name}`,
+          timestamp: new Date().toISOString()
+        };
+        await redisPub.publish('chat:notifications', JSON.stringify(notificationEvent));
+      } catch (pubErr) {
+        console.error('Error publishing authorization notification to Redis:', pubErr);
+      }
+    }
+
+    res.json({ message: `Successfully authorized user ${targetUser.username} for this channel`, room });
   } catch (error) {
     console.error('Error authorizing user:', error);
     res.status(500).json({ message: 'Server Error authorizing user' });

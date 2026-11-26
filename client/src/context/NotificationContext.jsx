@@ -38,10 +38,18 @@ export const NotificationProvider = ({ children }) => {
       }
     };
 
+    const handleRoomAlert = () => {
+      fetchNotifications();
+    };
+
     socket.on('receiveMessage', handleIncomingMessage);
+    socket.on('roomAdded', handleRoomAlert);
+    socket.on('roomCreated', handleRoomAlert);
 
     return () => {
       socket.off('receiveMessage', handleIncomingMessage);
+      socket.off('roomAdded', handleRoomAlert);
+      socket.off('roomCreated', handleRoomAlert);
     };
   }, [socket, user]);
 

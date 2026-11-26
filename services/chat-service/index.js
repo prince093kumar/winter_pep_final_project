@@ -46,6 +46,7 @@ const REDIS_PORT = process.env.REDIS_PORT || 6379;
 const setupRealTime = async () => {
   // Create Socket.IO server with loose CORS since Gateway will handle external access
   io = new Server(server);
+  app.set('io', io);
 
   try {
     console.log(`尝试连接 Redis @ redis://${REDIS_HOST}:${REDIS_PORT}`);
@@ -74,6 +75,8 @@ const setupRealTime = async () => {
     redisClient = null;
     redisPub = null;
   }
+
+  app.set('redisPub', redisPub);
 
   // Pass io and redis handles to the Socket event handler
   socketHandler(io, redisClient, redisPub);

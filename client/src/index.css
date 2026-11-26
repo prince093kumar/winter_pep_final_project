@@ -3,6 +3,17 @@
 @tailwind utilities;
 
 @layer base {
+  html, body, #root {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    overscroll-behavior: none;
+    overscroll-behavior-y: none;
+    touch-action: pan-x pan-y;
+  }
+
   body {
     @apply text-slate-100 font-sans antialiased selection:bg-teal-500 selection:text-white;
     background-image: url('/chat-bg.png');

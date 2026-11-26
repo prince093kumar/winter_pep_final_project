@@ -55,8 +55,11 @@ const Dashboard = () => {
   const [newRoomName, setNewRoomName] = useState('');
   const [newRoomDesc, setNewRoomDesc] = useState('');
   const [newRoomIsPrivate, setNewRoomIsPrivate] = useState(false);
+  const [newRoomMembers, setNewRoomMembers] = useState('');
+  const [channelAlert, setChannelAlert] = useState(null);
   const [roomError, setRoomError] = useState('');
-  const [searchQuery, setSearchQuery] = useState('');
+  const [channelSearchQuery, setChannelSearchQuery] = useState('');
+  const [messageSearchQuery, setMessageSearchQuery] = useState('');
 
   const [selectedLanguage, setSelectedLanguage] = useState('original');
   const [translatedMessages, setTranslatedMessages] = useState({});
@@ -66,6 +69,7 @@ const Dashboard = () => {
   const [inviteError, setInviteError] = useState('');
   const [inviteSuccess, setInviteSuccess] = useState('');
 
+  const messageFeedRef = useRef(null);
   const messageEndRef = useRef(null);
   const typingTimeoutRef = useRef(null);
 
@@ -119,19 +123,61 @@ const Dashboard = () => {
       });
     };
 
+    const handleRoomAdded = (newRoom) => {
+      setRooms(prev => {
+        if (prev.some(r => r._id === newRoom._id)) return prev;
+        return [...prev, newRoom].sort((a, b) => a.name.localeCompare(b.name));
+      });
+      setActiveRoom(current => current || newRoom);
+      setChannelAlert(`You have been added to #${newRoom.name}!`);
+      setTimeout(() => setChannelAlert(null), 6000);
+    };
+
+    const handleRoomCreated = (newRoom) => {
+      setRooms(prev => {
+        if (prev.some(r => r._id === newRoom._id)) return prev;
+        return [...prev, newRoom].sort((a, b) => a.name.localeCompare(b.name));
+      });
+      setActiveRoom(current => current || newRoom);
+    };
+
+    const handleRoomMembersUpdated = ({ roomId, member }) => {
+      if (activeRoom && activeRoom._id === roomId) {
+        setRoomMembers(prev => {
+          if (!prev || !prev.authorized) return prev;
+          if (prev.authorized.some(m => m.id === member.id)) return prev;
+          return {
+            ...prev,
+            authorized: [...prev.authorized, member]
+          };
+        });
+      }
+    };
+
     socket.on('receiveMessage', handleReceiveMessage);
     socket.on('onlineUsersList', handleOnlineUsersList);
     socket.on('typing', handleTyping);
+    socket.on('roomCreated', handleRoomCreated);
+    socket.on('roomAdded', handleRoomAdded);
+    socket.on('roomMembersUpdated', handleRoomMembersUpdated);
 
     return () => {
       socket.off('receiveMessage', handleReceiveMessage);
       socket.off('onlineUsersList', handleOnlineUsersList);
       socket.off('typing', handleTyping);
+      socket.off('roomCreated', handleRoomCreated);
+      socket.off('roomAdded', handleRoomAdded);
+      socket.off('roomMembersUpdated', handleRoomMembersUpdated);
     };
   }, [socket, activeRoom]);
 
   useEffect(() => {
-    messageEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    if (messageFeedRef.current) {
+      messageFeedRef.current.scrollTo({
+        top: messageFeedRef.current.scrollHeight,
+        behavior: 'smooth'
+      });
+    }
   }, [messages, typingUsers]);
 
   const handleSendMessage = (e) => {
@@ -159,12 +205,18 @@ const Dashboard = () => {
     if (!newRoomName.trim()) return;
     try {
       const res = await api.post('/api/rooms', {
-        name: newRoomName.trim(), description: newRoomDesc.trim(), isPrivate: newRoomIsPrivate
+        name: newRoomName.trim(),
+        description: newRoomDesc.trim(),
+        isPrivate: newRoomIsPrivate,
+        initialMembers: newRoomMembers.trim()
       });
-      setRooms(prev => [...prev, res.data].sort((a, b) => a.name.localeCompare(b.name)));
+      setRooms(prev => {
+        if (prev.some(r => r._id === res.data._id)) return prev;
+        return [...prev, res.data].sort((a, b) => a.name.localeCompare(b.name));
+      });
       setActiveRoom(res.data);
       setShowCreateRoomModal(false);
-      setNewRoomName(''); setNewRoomDesc(''); setNewRoomIsPrivate(false);
+      setNewRoomName(''); setNewRoomDesc(''); setNewRoomIsPrivate(false); setNewRoomMembers('');
     } catch (err) { setRoomError(err.response?.data?.message || 'Failed to create room'); }
   };
 
@@ -181,10 +233,19 @@ const Dashboard = () => {
     } catch (err) { setInviteError(err.response?.data?.message || 'Failed to authorize user'); }
   };
 
-  const filteredMessages = messages.filter(msg => 
-    msg.message.toLowerCase().includes(searchQuery.toLowerCase()) ||
-    msg.senderUsername.toLowerCase().includes(searchQuery.toLowerCase())
+  const filteredRooms = rooms.filter(room => 
+    room.name.toLowerCase().includes(channelSearchQuery.toLowerCase()) ||
+    (room.description && room.description.toLowerCase().includes(channelSearchQuery.toLowerCase()))
   );
+
+  const filteredMessages = messages.filter(msg => 
+    msg.message.toLowerCase().includes(messageSearchQuery.toLowerCase()) ||
+    (msg.senderUsername && msg.senderUsername.toLowerCase().includes(messageSearchQuery.toLowerCase()))
+  );
+
+  useEffect(() => {
+    setMessageSearchQuery('');
+  }, [activeRoom]);
 
   useEffect(() => {
     if (selectedLanguage === 'original' || messages.length === 0) return;
@@ -210,13 +271,13 @@ const Dashboard = () => {
   }, [messages, selectedLanguage]);
 
   return (
-    <div className="flex h-screen bg-transparent text-slate-200 font-sans overflow-hidden">
+    <div className="fixed inset-0 w-full h-full h-[100dvh] flex bg-transparent text-slate-200 font-sans overflow-hidden overscroll-none select-none">
       
       {/* 1. LEFT SIDEBAR (Rooms & Navigation) */}
       {isLeftSidebarOpen && (
         <div className="lg:hidden fixed inset-0 bg-slate-950/80 z-30 backdrop-blur-sm" onClick={() => setIsLeftSidebarOpen(false)} />
       )}
-      <div className={`w-72 lg:w-72 h-full bg-slate-950 border-r border-slate-800/50 flex flex-col shrink-0 z-40 fixed lg:relative transition-transform duration-300 ${isLeftSidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'}`}>
+      <div className={`w-72 lg:w-72 h-full max-h-full bg-slate-950 border-r border-slate-800/50 flex flex-col shrink-0 z-40 fixed lg:relative transition-transform duration-300 overflow-hidden ${isLeftSidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'}`}>
         
         {/* Brand */}
         <div className="h-16 flex items-center px-5 border-b border-slate-800/50 shrink-0">
@@ -224,22 +285,31 @@ const Dashboard = () => {
           <h1 className="text-xl font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-teal-400 to-emerald-200 tracking-tight">ChatPulse</h1>
         </div>
 
-        {/* Search */}
+        {/* Search Channels */}
         <div className="p-4 shrink-0">
           <div className="relative">
             <Search className="absolute left-3 top-2.5 w-4 h-4 text-slate-500" />
             <input 
               type="text" 
-              placeholder="Search..." 
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full bg-slate-950/50 border border-slate-800 rounded-lg pl-9 pr-3 py-2 text-sm text-slate-200 placeholder-slate-500 focus:outline-none focus:border-teal-500/50 transition-colors"
+              placeholder="Search channels..." 
+              value={channelSearchQuery}
+              onChange={(e) => setChannelSearchQuery(e.target.value)}
+              className="w-full bg-slate-950/50 border border-slate-800 rounded-lg pl-9 pr-8 py-2 text-sm text-slate-200 placeholder-slate-500 focus:outline-none focus:border-teal-500/50 transition-colors"
             />
+            {channelSearchQuery && (
+              <button 
+                onClick={() => setChannelSearchQuery('')}
+                className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-200 text-xs px-1"
+                title="Clear channel search"
+              >
+                ✕
+              </button>
+            )}
           </div>
         </div>
 
         {/* Channels */}
-        <div className="flex-1 overflow-y-auto px-2 space-y-5 scrollbar-thin">
+        <div className="flex-1 min-h-0 overflow-y-auto px-2 space-y-5 scrollbar-thin overscroll-contain">
           <div>
             <div className="flex items-center justify-between px-3 mb-2">
               <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Channels</span>
@@ -248,7 +318,7 @@ const Dashboard = () => {
               </button>
             </div>
             <div className="space-y-0.5">
-              {rooms.map(room => {
+              {filteredRooms.map(room => {
                 const isActive = activeRoom?._id === room._id;
                 return (
                   <button
@@ -264,6 +334,19 @@ const Dashboard = () => {
                   </button>
                 );
               })}
+              {filteredRooms.length === 0 && (
+                <div className="py-6 px-3 text-center">
+                  <p className="text-xs text-slate-500">No channels found</p>
+                  {channelSearchQuery && (
+                    <button 
+                      onClick={() => setChannelSearchQuery('')} 
+                      className="mt-2 text-[11px] text-teal-400 hover:underline"
+                    >
+                      Clear search
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -286,11 +369,11 @@ const Dashboard = () => {
       </div>
 
       {/* 2. MAIN CHAT AREA */}
-      <div className="flex-1 flex flex-col min-w-0 bg-slate-950/30 relative z-10">
+      <div className="flex-1 flex flex-col h-full min-h-0 min-w-0 max-h-full bg-slate-950/30 relative z-10 overflow-hidden">
         
         {/* Header */}
-        <div className="h-16 border-b border-slate-800 flex items-center justify-between px-4 lg:px-6 bg-slate-950 backdrop-blur-none shrink-0">
-          <div className="flex items-center gap-3 overflow-hidden">
+        <div className="h-16 shrink-0 border-b border-slate-800 flex items-center justify-between px-4 lg:px-6 bg-slate-950 backdrop-blur-none gap-2 sm:gap-4 z-20">
+          <div className="flex items-center gap-3 overflow-hidden min-w-0 shrink-0 max-w-[180px] sm:max-w-[240px]">
             <button onClick={() => setIsLeftSidebarOpen(true)} className="lg:hidden p-1.5 -ml-1 text-slate-400 hover:text-slate-200 hover:bg-slate-800 rounded-lg">
               <Menu className="w-5 h-5" />
             </button>
@@ -302,6 +385,29 @@ const Dashboard = () => {
                 </h1>
               </div>
             )}
+          </div>
+
+          {/* Title Bar Message Search */}
+          <div className="flex-1 max-w-xs sm:max-w-sm md:max-w-md mx-2">
+            <div className="relative">
+              <Search className="absolute left-3 top-2.5 w-3.5 h-3.5 text-slate-500" />
+              <input
+                type="text"
+                placeholder={activeRoom ? `Search messages in #${activeRoom.name}...` : "Search messages..."}
+                value={messageSearchQuery}
+                onChange={(e) => setMessageSearchQuery(e.target.value)}
+                className="w-full bg-slate-900/90 border border-slate-800 rounded-lg pl-9 pr-8 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-teal-500/50 transition-colors"
+              />
+              {messageSearchQuery && (
+                <button
+                  onClick={() => setMessageSearchQuery('')}
+                  className="absolute right-2.5 top-2 text-slate-400 hover:text-slate-200 text-xs px-1"
+                  title="Clear message search"
+                >
+                  ✕
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="flex items-center gap-1.5 md:gap-3 shrink-0">
@@ -377,8 +483,30 @@ const Dashboard = () => {
           </div>
         </div>
 
+        {/* Real-time Channel Notification Banner */}
+        {channelAlert && (
+          <div className="shrink-0 bg-teal-500/20 border-b border-teal-500/30 text-teal-300 px-4 py-2.5 text-xs flex items-center justify-between animate-fadeIn z-10">
+            <div className="flex items-center gap-2">
+              <Check className="w-4 h-4 text-teal-400 shrink-0" />
+              <span>{channelAlert}</span>
+            </div>
+            <button onClick={() => setChannelAlert(null)} className="text-teal-400 hover:text-teal-200 text-xs px-2 py-0.5 rounded">✕</button>
+          </div>
+        )}
+
         {/* Message Feed */}
-        <div className="flex-1 overflow-y-auto px-4 py-6 md:px-8 space-y-6 scrollbar-thin">
+        <div ref={messageFeedRef} className="flex-1 min-h-0 overflow-y-auto px-4 py-6 md:px-8 space-y-6 scrollbar-thin overscroll-contain">
+          {messageSearchQuery && (
+            <div className="bg-slate-900/90 border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-300 flex items-center justify-between mb-4 shadow-sm">
+              <span className="flex items-center gap-2">
+                <Search className="w-3.5 h-3.5 text-teal-400" />
+                <span>Found <strong className="text-teal-300">{filteredMessages.length}</strong> matching message{filteredMessages.length === 1 ? '' : 's'}</span>
+              </span>
+              <button onClick={() => setMessageSearchQuery('')} className="text-teal-400 hover:text-teal-300 font-medium">
+                Clear
+              </button>
+            </div>
+          )}
           {filteredMessages.map((msg, index) => {
             const isSelf = msg.senderId === (user?.id || user?._id);
             const msgKey = msg._id || index;
@@ -426,16 +554,25 @@ const Dashboard = () => {
           {filteredMessages.length === 0 && (
             <div className="h-full flex flex-col items-center justify-center text-slate-500 p-8 text-center space-y-3">
               <div className="w-12 h-12 bg-slate-900 rounded-2xl flex items-center justify-center border border-slate-800">
-                <MessageCircle className="w-6 h-6 text-slate-400" />
+                {messageSearchQuery ? <Search className="w-6 h-6 text-slate-400" /> : <MessageCircle className="w-6 h-6 text-slate-400" />}
               </div>
-              <p className="text-sm">No messages yet. Say hello!</p>
+              {messageSearchQuery ? (
+                <>
+                  <p className="text-sm font-medium text-slate-300">No messages found matching &ldquo;{messageSearchQuery}&rdquo;</p>
+                  <button onClick={() => setMessageSearchQuery('')} className="text-xs text-teal-400 hover:underline">
+                    Clear message search
+                  </button>
+                </>
+              ) : (
+                <p className="text-sm">No messages yet. Say hello!</p>
+              )}
             </div>
           )}
           <div ref={messageEndRef} />
         </div>
 
         {/* Input Area */}
-        <div className="p-4 md:p-6 bg-slate-950/60 backdrop-blur-md border-t border-slate-800/50 shrink-0">
+        <div className="shrink-0 p-4 md:p-6 bg-slate-950/60 backdrop-blur-md border-t border-slate-800/50 z-20">
           <div className="max-w-5xl mx-auto">
             {/* Typing Indicator */}
             <div className="h-5 flex items-center pl-2 mb-1.5">
@@ -491,7 +628,7 @@ const Dashboard = () => {
       {isRightSidebarOpen && (
         <div className="lg:hidden fixed inset-0 bg-slate-950/80 z-30 backdrop-blur-sm" onClick={() => setIsRightSidebarOpen(false)} />
       )}
-      <div className={`w-80 h-full bg-slate-900/20 backdrop-blur-sm border-l border-slate-800/50 flex flex-col shrink-0 z-40 fixed right-0 lg:relative transition-transform duration-300 ${isRightSidebarOpen ? 'translate-x-0' : 'translate-x-full'} ${!isRightSidebarOpen ? 'lg:hidden' : 'lg:flex'}`}>
+      <div className={`w-80 h-full max-h-full bg-slate-900/20 backdrop-blur-sm border-l border-slate-800/50 flex flex-col shrink-0 z-40 fixed right-0 lg:relative transition-transform duration-300 overflow-hidden ${isRightSidebarOpen ? 'translate-x-0' : 'translate-x-full'} ${!isRightSidebarOpen ? 'lg:hidden' : 'lg:flex'}`}>
         
         {/* Header */}
         <div className="h-16 flex items-center justify-between px-5 border-b border-slate-800 shrink-0">
@@ -502,7 +639,7 @@ const Dashboard = () => {
         </div>
 
         {activeRoom ? (
-          <div className="flex-1 overflow-y-auto p-5 space-y-6 scrollbar-thin">
+          <div className="flex-1 min-h-0 overflow-y-auto p-5 space-y-6 scrollbar-thin overscroll-contain">
             
             {/* Room Overview */}
             <div className="text-center space-y-3">
@@ -619,6 +756,18 @@ const Dashboard = () => {
                 />
                 <label htmlFor="privateCheck" className="text-sm text-slate-300 cursor-pointer">Private Group Channel 🔒</label>
               </div>
+              {newRoomIsPrivate && (
+                <div>
+                  <label className="block text-slate-300 text-xs font-semibold mb-1.5">Add Members (optional, comma-separated usernames)</label>
+                  <input
+                    type="text"
+                    value={newRoomMembers}
+                    onChange={(e) => setNewRoomMembers(e.target.value)}
+                    placeholder="e.g. alice, bob"
+                    className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-slate-200 text-sm focus:outline-none focus:border-teal-500"
+                  />
+                </div>
+              )}
               <div className="flex justify-end gap-3 pt-4 border-t border-slate-800 mt-2">
                 <button type="button" onClick={() => setShowCreateRoomModal(false)} className="px-4 py-2 text-sm text-slate-400 hover:text-slate-200 font-medium">Cancel</button>
                 <button type="submit" className="px-4 py-2 bg-teal-600 hover:bg-teal-500 text-white rounded-lg text-sm font-medium transition-colors">Create</button>

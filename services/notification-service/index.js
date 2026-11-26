@@ -79,7 +79,7 @@ const setupNotificationSubscriber = async () => {
               })
               .map(u => ({
                 userId: u._id.toString(),
-                message: `New message in #${event.roomName || 'chat'} by ${event.senderUsername}: "${event.message}"`,
+                message: event.customMessage || `New message in #${event.roomName || 'chat'} by ${event.senderUsername}: "${event.message}"`,
                 read: false
               }));
 

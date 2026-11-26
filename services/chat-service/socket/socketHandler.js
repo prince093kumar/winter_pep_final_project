@@ -29,6 +29,15 @@ module.exports = (io, redisClient, redisPub) => {
 
     console.log(`🔌 Socket connected: ${username} (${socket.id})`);
 
+    // Join personal user rooms so the server can direct-message/notify this user
+    if (userId) {
+      socket.join(`user:${userId}`);
+      socket.join(userId.toString());
+    }
+    if (username) {
+      socket.join(`user:${username.toLowerCase()}`);
+    }
+
     // Add user to Redis online users set
     if (redisClient) {
       try {
